@@ -1,0 +1,8 @@
+{
+  "name": "Cadence",
+  "description": "AI cold emailing agent that researches prospects on the web, writes personalized multi-step outreach sequences, checks deliverability, and sends or drafts emails through Gmail.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

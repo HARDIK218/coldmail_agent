@@ -1,0 +1,285 @@
+{
+  "entities": {
+    "SenderProfile": {
+      "title": "SenderProfile",
+      "description": "Private sender identity, company pitch, ICP context, and default email signature for the AI cold emailing agent.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "senderTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "companyWebsite": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "valueProposition": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "socialProof": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "calendarLink": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "defaultTone": {
+          "type": "string",
+          "enum": ["Direct & Concise", "Consultative", "Founder-to-Founder", "Warm & Casual"]
+        },
+        "signature": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "senderName", "companyName", "defaultTone", "createdAt", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "An outbound cold email campaign defining target ICP, offer angle, CTA, tone, and follow-up sequence cadence.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "targetIcp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "offerAngle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1600
+        },
+        "ctaGoal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "tone": {
+          "type": "string",
+          "enum": ["Direct & Concise", "Consultative", "Founder-to-Founder", "Warm & Casual"]
+        },
+        "sequenceSteps": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "targetIcp", "offerAngle", "ctaGoal", "tone", "sequenceSteps", "status", "createdAt", "updatedAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "A B2B outreach prospect belonging to a campaign, storing contact PII, live web research summary, and outreach status.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "campaignId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "researchSummary": {
+          "type": "string",
+          "maxLength": 3500
+        },
+        "researchHooks": {
+          "type": "array",
+          "description": "Up to 6 concise personalization hooks derived from web research."
+        },
+        "researchSources": {
+          "type": "array",
+          "description": "Up to 8 verified web source strings (title | url) from Google Search grounding."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "researched", "drafted", "sent", "replied", "do_not_contact"]
+        },
+        "replySnippet": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "campaignId", "fullName", "email", "company", "status", "createdAt", "updatedAt"]
+    },
+    "OutreachMessage": {
+      "title": "OutreachMessage",
+      "description": "An individual cold email draft or sent message within a prospect's multi-step outreach sequence.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "campaignId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "stepNumber": {
+          "type": "integer"
+        },
+        "delayDays": {
+          "type": "integer"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6000
+        },
+        "personalizationReason": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "gmail_draft", "sent", "replied"]
+        },
+        "gmailDraftId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "gmailMessageId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "gmailThreadId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "replySnippet": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "campaignId", "leadId", "stepNumber", "delayDays", "subject", "body", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/senderProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/SenderProfile" },
+      "description": "Private sender identity and outreach settings owned strictly by the authenticated user."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "User-owned outbound cold email campaigns."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Prospect records containing contact PII and live research briefs, strictly scoped to their owner and parent campaign."
+    },
+    "/outreachMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/OutreachMessage" },
+      "description": "Generated email drafts and immutable sent message records linked to a lead and campaign."
+    }
+  }
+}

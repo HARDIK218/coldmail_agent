@@ -1,0 +1,338 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 254 && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidTone(tone) {
+      return tone in ['Direct & Concise', 'Consultative', 'Founder-to-Founder', 'Warm & Casual'];
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidStringList(data, field, maxItems) {
+      return !(field in data) || (
+        data[field] is list &&
+        data[field].size() <= maxItems &&
+        (data[field].size() == 0 || (data[field][0] is string && data[field][0].size() <= 500))
+      );
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap Helpers)
+    // =========================================================================
+
+    function isValidSenderProfile(data) {
+      return data.keys().hasAll(['ownerId', 'senderName', 'companyName', 'defaultTone', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'senderName', 'senderTitle', 'companyName', 'companyWebsite',
+          'valueProposition', 'socialProof', 'calendarLink', 'defaultTone', 'signature',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        isValidOptionalString(data, 'senderTitle', 120) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
+        isValidOptionalString(data, 'companyWebsite', 300) &&
+        isValidOptionalString(data, 'valueProposition', 2000) &&
+        isValidOptionalString(data, 'socialProof', 1200) &&
+        isValidOptionalString(data, 'calendarLink', 300) &&
+        isValidTone(data.defaultTone) &&
+        isValidOptionalString(data, 'signature', 600) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'targetIcp', 'offerAngle', 'ctaGoal',
+          'tone', 'sequenceSteps', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'targetIcp', 'offerAngle', 'ctaGoal',
+          'tone', 'sequenceSteps', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.targetIcp is string && data.targetIcp.size() >= 1 && data.targetIcp.size() <= 1200 &&
+        data.offerAngle is string && data.offerAngle.size() >= 1 && data.offerAngle.size() <= 1600 &&
+        data.ctaGoal is string && data.ctaGoal.size() >= 1 && data.ctaGoal.size() <= 300 &&
+        isValidTone(data.tone) &&
+        data.sequenceSteps is int && data.sequenceSteps >= 1 && data.sequenceSteps <= 4 &&
+        data.status in ['active', 'paused', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll([
+          'ownerId', 'campaignId', 'fullName', 'email', 'company',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'campaignId', 'fullName', 'email', 'role', 'company',
+          'website', 'notes', 'researchSummary', 'researchHooks', 'researchSources',
+          'status', 'replySnippet', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.campaignId) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 140 &&
+        isValidEmail(data.email) &&
+        isValidOptionalString(data, 'role', 140) &&
+        data.company is string && data.company.size() >= 1 && data.company.size() <= 140 &&
+        isValidOptionalString(data, 'website', 300) &&
+        isValidOptionalString(data, 'notes', 1200) &&
+        isValidOptionalString(data, 'researchSummary', 3500) &&
+        isValidStringList(data, 'researchHooks', 6) &&
+        isValidStringList(data, 'researchSources', 8) &&
+        data.status in ['new', 'researched', 'drafted', 'sent', 'replied', 'do_not_contact'] &&
+        isValidOptionalString(data, 'replySnippet', 1500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOutreachMessage(data) {
+      return data.keys().hasAll([
+          'ownerId', 'campaignId', 'leadId', 'stepNumber', 'delayDays',
+          'subject', 'body', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'campaignId', 'leadId', 'stepNumber', 'delayDays',
+          'subject', 'body', 'personalizationReason', 'status',
+          'gmailDraftId', 'gmailMessageId', 'gmailThreadId', 'replySnippet',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.campaignId) &&
+        isValidId(data.leadId) &&
+        data.stepNumber is int && data.stepNumber >= 1 && data.stepNumber <= 4 &&
+        data.delayDays is int && data.delayDays >= 0 && data.delayDays <= 60 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 6000 &&
+        isValidOptionalString(data, 'personalizationReason', 600) &&
+        data.status in ['draft', 'gmail_draft', 'sent', 'replied'] &&
+        isValidOptionalString(data, 'gmailDraftId', 200) &&
+        isValidOptionalString(data, 'gmailMessageId', 200) &&
+        isValidOptionalString(data, 'gmailThreadId', 200) &&
+        isValidOptionalString(data, 'replySnippet', 1500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. Sender Profiles (Private PII — strictly owner-only, no list)
+    match /senderProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidSenderProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidSenderProfile(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'senderName', 'senderTitle', 'companyName', 'companyWebsite',
+          'valueProposition', 'socialProof', 'calendarLink', 'defaultTone',
+          'signature', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Campaigns
+    match /campaigns/{campaignId} {
+      allow get: if isSignedIn() && isValidId(campaignId) && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().status != 'archived' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        existing().status != 'archived' &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Edit campaign strategy
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'targetIcp', 'offerAngle', 'ctaGoal', 'tone', 'sequenceSteps', 'updatedAt'
+          ]) ||
+          // Action: Change campaign status (active/paused/archived)
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(campaignId) && existing().ownerId == request.auth.uid;
+    }
+
+    // 3. Leads (Contains prospect contact PII — strictly owner-scoped)
+    match /leads/{leadId} {
+      allow get: if isSignedIn() && isValidId(leadId) && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(leadId) &&
+        isValidLead(incoming()) &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/campaigns/$(incoming().campaignId)) &&
+        get(/databases/$(database)/documents/campaigns/$(incoming().campaignId)).data.ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(leadId) &&
+        isValidLead(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        existing().status != 'do_not_contact' &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().campaignId == existing().campaignId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Edit prospect profile fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'email', 'role', 'company', 'website', 'notes', 'updatedAt'
+          ]) ||
+          // Action: Save AI web research findings
+          (
+            incoming().status in ['researched', 'drafted'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'researchSummary', 'researchHooks', 'researchSources', 'status', 'updatedAt'
+            ])
+          ) ||
+          // Action: Record prospect reply detected from Gmail
+          (
+            incoming().status == 'replied' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'replySnippet', 'updatedAt'
+            ])
+          ) ||
+          // Action: Update outreach stage
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(leadId) && existing().ownerId == request.auth.uid;
+    }
+
+    // 4. Outreach Messages (Drafts & Immutable Sent Audit Logs)
+    match /outreachMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidOutreachMessage(incoming()) &&
+        incoming().status == 'draft' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/campaigns/$(incoming().campaignId)) &&
+        get(/databases/$(database)/documents/campaigns/$(incoming().campaignId)).data.ownerId == request.auth.uid &&
+        exists(/databases/$(database)/documents/leads/$(incoming().leadId)) &&
+        get(/databases/$(database)/documents/leads/$(incoming().leadId)).data.ownerId == request.auth.uid &&
+        get(/databases/$(database)/documents/leads/$(incoming().leadId)).data.campaignId == incoming().campaignId;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidOutreachMessage(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        existing().status != 'replied' &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().campaignId == existing().campaignId &&
+        incoming().leadId == existing().leadId &&
+        incoming().stepNumber == existing().stepNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Edit draft content before sending
+          (
+            existing().status in ['draft', 'gmail_draft'] &&
+            incoming().status in ['draft', 'gmail_draft'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'subject', 'body', 'delayDays', 'personalizationReason', 'updatedAt'
+            ])
+          ) ||
+          // Action: Save draft to Gmail
+          (
+            existing().status in ['draft', 'gmail_draft'] &&
+            incoming().status == 'gmail_draft' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'subject', 'body', 'status', 'gmailDraftId', 'updatedAt'
+            ])
+          ) ||
+          // Action: Send email via Gmail (locks subject/body once sent)
+          (
+            existing().status in ['draft', 'gmail_draft'] &&
+            incoming().status == 'sent' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'subject', 'body', 'status', 'gmailMessageId', 'gmailThreadId', 'updatedAt'
+            ])
+          ) ||
+          // Action: Record prospect reply detected on sent thread (terminal transition)
+          (
+            existing().status == 'sent' &&
+            incoming().status == 'replied' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'replySnippet', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(messageId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}
