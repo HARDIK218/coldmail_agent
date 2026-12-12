@@ -177,3 +177,29 @@ export async function checkThreadForReply(
 
   return { hasReply: false };
 }
+
+/**
+ * Verifies the exact Gmail mailbox address associated with an OAuth access token.
+ * Uses gmail.readonly scope via users/me/profile.
+ */
+export async function fetchConnectedGmailEmail(accessToken: string): Promise<string> {
+  const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      throw new Error('GMAIL_AUTH_EXPIRED');
+    }
+    throw new Error(`Could not verify connected Gmail profile (${res.status}).`);
+  }
+
+  const data = (await res.json()) as { emailAddress?: string };
+  if (!data.emailAddress) {
+    throw new Error('Gmail profile did not return an email address.');
+  }
+  return data.emailAddress;
+}
+

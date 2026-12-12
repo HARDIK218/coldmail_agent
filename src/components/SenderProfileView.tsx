@@ -1,12 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { Check } from 'lucide-react';
+import { Check, Mail } from 'lucide-react';
 import { EMAIL_TONES, FIELD_LIMITS, type EmailTone, type SenderProfile } from '../types';
 import { ORVIXFLO_PROFILE_DEFAULTS } from '../lib/orvixfloDefaults';
+import { COMPANY_GMAIL } from '../lib/firebase';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface SenderProfileViewProps {
   profile: SenderProfile | null;
   userDisplayName: string;
   userEmail: string;
+  connectedGmailEmail: string | null;
+  connectingGmail: boolean;
+  onConnectCompanyGmail: (loginHint?: string) => void;
   onSave: (input: Omit<SenderProfile, 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
 }
 
@@ -14,6 +19,9 @@ export const SenderProfileView: React.FC<SenderProfileViewProps> = ({
   profile,
   userDisplayName,
   userEmail,
+  connectedGmailEmail,
+  connectingGmail,
+  onConnectCompanyGmail,
   onSave,
 }) => {
   const [senderName, setSenderName] = useState(
@@ -110,7 +118,7 @@ export const SenderProfileView: React.FC<SenderProfileViewProps> = ({
             Agent Identity &amp; Offer Profile
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Pre-configured with Orvixflo&apos;s positioning from orvixflo.com. Sending account:{' '}
+            Pre-configured with Orvixflo&apos;s positioning from orvixflo.com. Workspace login:{' '}
             <span className="font-mono text-slate-800">{userEmail}</span>
           </p>
         </div>
@@ -121,6 +129,60 @@ export const SenderProfileView: React.FC<SenderProfileViewProps> = ({
         >
           Load Orvixflo Defaults
         </button>
+      </div>
+
+      {/* Company Gmail Sending Connection */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <Mail className="h-5 w-5 text-blue-700 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900">Company Gmail Sending Account</p>
+            {connectedGmailEmail ? (
+              <p className="mt-0.5 text-xs text-slate-600">
+                Currently sending &amp; drafting via{' '}
+                <span
+                  className={`font-mono font-medium ${
+                    connectedGmailEmail.toLowerCase() === COMPANY_GMAIL
+                      ? 'text-emerald-700'
+                      : 'text-amber-700'
+                  }`}
+                >
+                  {connectedGmailEmail}
+                </span>
+                {connectedGmailEmail.toLowerCase() !== COMPANY_GMAIL
+                  ? ` — connect ${COMPANY_GMAIL} to send from Orvixflo's company inbox without switching your workspace.`
+                  : ' (verified company inbox).'}
+              </p>
+            ) : (
+              <p className="mt-0.5 text-xs text-slate-600">
+                No Gmail account connected for this session. Connect{' '}
+                <span className="font-mono text-slate-800">{COMPANY_GMAIL}</span> to send cold
+                emails directly from Orvixflo&apos;s inbox.
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {connectedGmailEmail?.toLowerCase() !== COMPANY_GMAIL ? (
+            <GoogleSignInButton
+              onClick={() => onConnectCompanyGmail(COMPANY_GMAIL)}
+              disabled={connectingGmail}
+              label={
+                connectingGmail ? 'Connecting…' : `Connect ${COMPANY_GMAIL}`
+              }
+              compact
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => onConnectCompanyGmail('')}
+              disabled={connectingGmail}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Switch Gmail Account
+            </button>
+          )}
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">

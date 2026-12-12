@@ -16,11 +16,14 @@ import {
   Table2,
 } from 'lucide-react';
 import {
+  COMPANY_GMAIL,
   initAuth,
   googleSignIn,
+  connectGmailSenderAccount,
   logout,
-  getAccessToken,
-  clearAccessToken,
+  getGmailAccessToken,
+  getConnectedGmailEmail,
+  clearGmailAccessToken,
 } from './lib/firebase';
 import {
   getSenderProfile,
@@ -91,7 +94,10 @@ const LEAD_STATUS_LABEL: Record<LeadStatus, string> = {
 function WorkspaceApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [googleToken, setGoogleToken] = useState<string | null>(null);
   const [gmailToken, setGmailToken] = useState<string | null>(null);
+  const [connectedGmailEmail, setConnectedGmailEmail] = useState<string | null>(null);
+  const [connectingGmail, setConnectingGmail] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -140,9 +146,11 @@ function WorkspaceApp() {
 
   // Auth subscription
   useEffect(() => {
-    const unsub = initAuth((u, token) => {
+    const unsub = initAuth((u, workspaceTok, senderTok, senderEmail) => {
       setUser(u);
-      setGmailToken(token);
+      setGoogleToken(workspaceTok);
+      setGmailToken(senderTok);
+      setConnectedGmailEmail(senderEmail);
       setAuthReady(true);
     });
     return unsub;
@@ -177,13 +185,15 @@ function WorkspaceApp() {
     }
   }, [authReady, user, loadWorkspaceData]);
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (loginHint?: string) => {
     setSigningIn(true);
     setAuthError(null);
     try {
-      const res = await googleSignIn();
+      const res = await googleSignIn(loginHint);
       setUser(res.user);
-      setGmailToken(res.accessToken);
+      setGoogleToken(res.accessToken);
+      setGmailToken(getGmailAccessToken());
+      setConnectedGmailEmail(res.gmailEmail);
       setAuthReady(true);
     } catch (err) {
       setAuthError(
@@ -194,21 +204,51 @@ function WorkspaceApp() {
     }
   };
 
-  const handleReconnectGmail = async () => {
+  const handleReconnectGoogle = async () => {
     try {
       const res = await googleSignIn();
       setUser(res.user);
-      setGmailToken(res.accessToken);
-      showToast('success', 'Google (Gmail & Sheets) connected for this session.');
+      setGoogleToken(res.accessToken);
+      setGmailToken(getGmailAccessToken());
+      setConnectedGmailEmail(getConnectedGmailEmail());
+      showToast('success', 'Google Sheets & Workspace session connected.');
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Could not reconnect Google.');
+    }
+  };
+
+  const handleConnectCompanyGmail = async (loginHint: string = COMPANY_GMAIL) => {
+    setConnectingGmail(true);
+    try {
+      const res = await connectGmailSenderAccount(loginHint);
+      setGmailToken(res.accessToken);
+      setConnectedGmailEmail(res.email);
+      if (!googleToken) {
+        setGoogleToken(res.accessToken);
+      }
+      showToast(
+        'success',
+        `Connected ${res.email} for sending cold emails & checking replies.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not connect Gmail account.';
+      showToast(
+        'error',
+        msg.includes('popup-closed-by-user')
+          ? 'Google sign-in popup was closed before finishing.'
+          : `${msg} If Google blocks ${COMPANY_GMAIL}, add it under Test Users in your Google Cloud OAuth Consent Screen.`
+      );
+    } finally {
+      setConnectingGmail(false);
     }
   };
 
   const handleSignOut = async () => {
     await logout();
     setUser(null);
+    setGoogleToken(null);
     setGmailToken(null);
+    setConnectedGmailEmail(null);
     setCampaigns([]);
     setLeads([]);
     setMessages([]);
@@ -374,14 +414,16 @@ function WorkspaceApp() {
         let currentLead = lead;
         if (!currentLead.researchSummary) {
           setAgentProgress(
-            `Researching ${currentLead.company} (${completed + 1} of ${targets.length})…`
+            `Auditing ${currentLead.company}'s business model & Orvixflo fit (${
+              completed + 1
+            } of ${targets.length})…`
           );
           currentLead = await runResearchForLead(currentLead);
         }
         setAgentProgress(
-          `Writing ${activeCampaign.sequenceSteps}-step sequence for ${currentLead.fullName} (${
-            completed + 1
-          } of ${targets.length})…`
+          `Writing personal ${activeCampaign.sequenceSteps}-step sequence for ${
+            currentLead.fullName
+          } (${completed + 1} of ${targets.length})…`
         );
         await generateSequenceForLead(currentLead);
         completed++;
@@ -389,7 +431,7 @@ function WorkspaceApp() {
       setSelectedLeadIds(new Set());
       showToast(
         'success',
-        `AI Agent researched and drafted sequences for ${completed} prospect${
+        `Audited business models & drafted personal sequences for ${completed} prospect${
           completed === 1 ? '' : 's'
         }.`
       );
@@ -409,11 +451,15 @@ function WorkspaceApp() {
   // Gmail Delivery (ALL mutations gated behind ConfirmDialog!)
   // =========================================================================
 
+  const activeSenderEmail =
+    connectedGmailEmail || getConnectedGmailEmail() || user?.email || COMPANY_GMAIL;
+
   const handleGmailAuthError = (err: unknown): string => {
     if (err instanceof Error && err.message === 'GMAIL_AUTH_EXPIRED') {
-      clearAccessToken();
+      clearGmailAccessToken();
       setGmailToken(null);
-      return 'Your Google session expired. Click "Connect Gmail & Sheets" to re-authorize and try again.';
+      setConnectedGmailEmail(null);
+      return `Your Gmail session expired. Click "Connect ${COMPANY_GMAIL}" to re-authorize and try again.`;
     }
     return err instanceof Error ? err.message : 'Gmail request failed.';
   };
@@ -426,21 +472,20 @@ function WorkspaceApp() {
   ) => {
     setConfirmState({
       title: 'Save Draft to Gmail?',
-      description: `This will create a new draft in your Gmail Drafts folder (${
-        user?.email || 'your account'
-      }) addressed to ${lead.fullName}. It will not send the email yet.`,
+      description: `This will create a new draft in the Gmail Drafts folder of ${activeSenderEmail} addressed to ${lead.fullName}. It will not send the email yet.`,
       items: [{ primary: `${lead.fullName} <${lead.email}>`, secondary: `Subject: ${subject}` }],
       confirmLabel: 'Save Gmail Draft',
       icon: 'draft',
       action: async () => {
-        const token = getAccessToken();
+        const token = getGmailAccessToken();
         if (!token) throw new Error('GMAIL_AUTH_EXPIRED');
+        const fromEmail = getConnectedGmailEmail() || user?.email || undefined;
         const created = await createGmailDraft(token, {
           to: lead.email,
           subject,
           body,
-          fromName: senderProfile?.senderName || user?.displayName || undefined,
-          fromEmail: user?.email || undefined,
+          fromName: effectiveSenderProfile?.senderName || user?.displayName || undefined,
+          fromEmail,
         });
         await markMessageSavedAsGmailDraft(message.id, subject, body, created.id);
         setMessages((prev) =>
@@ -450,7 +495,10 @@ function WorkspaceApp() {
               : m
           )
         );
-        showToast('success', `Saved draft for ${lead.fullName} in your Gmail Drafts.`);
+        showToast(
+          'success',
+          `Saved draft for ${lead.fullName} in ${fromEmail || 'Gmail'} Drafts.`
+        );
       },
     });
   };
@@ -463,9 +511,7 @@ function WorkspaceApp() {
   ) => {
     setConfirmState({
       title: 'Send Cold Email via Gmail?',
-      description: `Cadence will immediately send this email from ${
-        user?.email || 'your Gmail account'
-      }. This action cannot be undone once sent.`,
+      description: `Cadence will immediately send this email from ${activeSenderEmail}. This action cannot be undone once sent.`,
       items: [
         {
           primary: `${lead.fullName} <${lead.email}> · ${lead.company}`,
@@ -475,14 +521,15 @@ function WorkspaceApp() {
       confirmLabel: 'Confirm & Send Email',
       icon: 'send',
       action: async () => {
-        const token = getAccessToken();
+        const token = getGmailAccessToken();
         if (!token) throw new Error('GMAIL_AUTH_EXPIRED');
+        const fromEmail = getConnectedGmailEmail() || user?.email || undefined;
         const sent = await sendGmailMessage(token, {
           to: lead.email,
           subject,
           body,
-          fromName: senderProfile?.senderName || user?.displayName || undefined,
-          fromEmail: user?.email || undefined,
+          fromName: effectiveSenderProfile?.senderName || user?.displayName || undefined,
+          fromEmail,
         });
         await markMessageSent(message.id, subject, body, sent.id, sent.threadId);
         if (lead.status !== 'replied') {
@@ -507,7 +554,10 @@ function WorkspaceApp() {
             l.id === lead.id && l.status !== 'replied' ? { ...l, status: 'sent' } : l
           )
         );
-        showToast('success', `Email sent to ${lead.fullName} via Gmail.`);
+        showToast(
+          'success',
+          `Email sent to ${lead.fullName} from ${fromEmail || 'Gmail'}.`
+        );
       },
     });
   };
@@ -520,22 +570,26 @@ function WorkspaceApp() {
   ) => {
     setConfirmState({
       title: 'Send Reply via Gmail?',
-      description: `This will send your AI-assisted reply directly into the Gmail thread with ${lead.fullName}.`,
+      description: `This will send your AI-assisted reply from ${activeSenderEmail} directly into the Gmail thread with ${lead.fullName}.`,
       items: [{ primary: `${lead.fullName} <${lead.email}>`, secondary: `Subject: ${subject}` }],
       confirmLabel: 'Confirm & Send Reply',
       icon: 'send',
       action: async () => {
-        const token = getAccessToken();
+        const token = getGmailAccessToken();
         if (!token) throw new Error('GMAIL_AUTH_EXPIRED');
+        const fromEmail = getConnectedGmailEmail() || user?.email || undefined;
         await sendGmailMessage(token, {
           to: lead.email,
           subject,
           body,
           threadId,
-          fromName: senderProfile?.senderName || user?.displayName || undefined,
-          fromEmail: user?.email || undefined,
+          fromName: effectiveSenderProfile?.senderName || user?.displayName || undefined,
+          fromEmail,
         });
-        showToast('success', `Reply sent to ${lead.fullName} via Gmail.`);
+        showToast(
+          'success',
+          `Reply sent to ${lead.fullName} from ${fromEmail || 'Gmail'}.`
+        );
       },
     });
   };
@@ -545,7 +599,7 @@ function WorkspaceApp() {
       title: `Send ${items.length} Cold Email${items.length === 1 ? '' : 's'} via Gmail?`,
       description: `Cadence will send ${items.length} real email${
         items.length === 1 ? '' : 's'
-      } directly from ${user?.email || 'your Gmail account'}. Review the recipients below before confirming.`,
+      } directly from ${activeSenderEmail}. Review the recipients below before confirming.`,
       items: items.map(({ lead, message }) => ({
         primary: `${lead.fullName} <${lead.email}> · ${lead.company}`,
         secondary: `Step ${message.stepNumber} — ${message.subject}`,
@@ -553,16 +607,17 @@ function WorkspaceApp() {
       confirmLabel: `Confirm & Send ${items.length} Email${items.length === 1 ? '' : 's'}`,
       icon: 'send',
       action: async () => {
-        const token = getAccessToken();
+        const token = getGmailAccessToken();
         if (!token) throw new Error('GMAIL_AUTH_EXPIRED');
+        const fromEmail = getConnectedGmailEmail() || user?.email || undefined;
         let sentCount = 0;
         for (const { lead, message } of items) {
           const sent = await sendGmailMessage(token, {
             to: lead.email,
             subject: message.subject,
             body: message.body,
-            fromName: senderProfile?.senderName || user?.displayName || undefined,
-            fromEmail: user?.email || undefined,
+            fromName: effectiveSenderProfile?.senderName || user?.displayName || undefined,
+            fromEmail,
           });
           await markMessageSent(
             message.id,
@@ -588,15 +643,19 @@ function WorkspaceApp() {
           );
           sentCount++;
         }
-        showToast('success', `Sent ${sentCount} email${sentCount === 1 ? '' : 's'} via Gmail.`);
+        showToast(
+          'success',
+          `Sent ${sentCount} email${sentCount === 1 ? '' : 's'} from ${fromEmail || 'Gmail'}.`
+        );
       },
     });
   };
 
   const handleCheckReplies = async () => {
-    const token = getAccessToken();
-    if (!token || !user?.email) {
-      showToast('error', 'Reconnect Gmail first to check for prospect replies.');
+    const token = getGmailAccessToken();
+    const senderAddr = getConnectedGmailEmail() || user?.email;
+    if (!token || !senderAddr) {
+      showToast('error', `Connect ${COMPANY_GMAIL} first to check for prospect replies.`);
       return;
     }
     const sentMessages = messages.filter(
@@ -613,7 +672,7 @@ function WorkspaceApp() {
     try {
       for (const msg of sentMessages) {
         if (!msg.gmailThreadId) continue;
-        const result = await checkThreadForReply(token, msg.gmailThreadId, user.email);
+        const result = await checkThreadForReply(token, msg.gmailThreadId, senderAddr);
         if (result.hasReply) {
           const snippet = result.replySnippet || 'Reply received in Gmail.';
           await markMessageReplied(msg.id, snippet);
@@ -634,7 +693,7 @@ function WorkspaceApp() {
       setReplySyncSummary(
         `Checked ${sentMessages.length} sent Gmail thread${
           sentMessages.length === 1 ? '' : 's'
-        }: ${foundReplies} new repl${foundReplies === 1 ? 'y' : 'ies'} detected.`
+        } in ${senderAddr}: ${foundReplies} new repl${foundReplies === 1 ? 'y' : 'ies'} detected.`
       );
     } catch (err) {
       showToast('error', handleGmailAuthError(err));
@@ -914,15 +973,57 @@ function WorkspaceApp() {
           </div>
         </nav>
 
-        {/* Account Footer */}
-        <div className="border-t border-slate-200 p-3.5 space-y-2.5">
-          {!gmailToken && (
-            <GoogleSignInButton
-              onClick={handleReconnectGmail}
-              label="Connect Gmail & Sheets"
-              compact
-            />
-          )}
+        {/* Sending Gmail & Account Footer */}
+        <div className="border-t border-slate-200 p-3.5 space-y-3">
+          {/* Dedicated Company Sending Gmail Box */}
+          <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-slate-500">Sending Gmail</span>
+              {connectedGmailEmail && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleConnectCompanyGmail(
+                      connectedGmailEmail.toLowerCase() === COMPANY_GMAIL ? '' : COMPANY_GMAIL
+                    )
+                  }
+                  disabled={connectingGmail}
+                  className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  {connectingGmail
+                    ? 'Connecting…'
+                    : connectedGmailEmail.toLowerCase() === COMPANY_GMAIL
+                      ? 'Switch'
+                      : 'Use Orvixflo'}
+                </button>
+              )}
+            </div>
+            {connectedGmailEmail ? (
+              <p
+                className={`font-mono text-[11px] font-medium truncate ${
+                  connectedGmailEmail.toLowerCase() === COMPANY_GMAIL
+                    ? 'text-emerald-700'
+                    : 'text-amber-700'
+                }`}
+                title={connectedGmailEmail}
+              >
+                {connectedGmailEmail}
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-500">Not connected this session</p>
+            )}
+            {connectedGmailEmail?.toLowerCase() !== COMPANY_GMAIL && (
+              <button
+                type="button"
+                onClick={() => handleConnectCompanyGmail(COMPANY_GMAIL)}
+                disabled={connectingGmail}
+                className="w-full rounded-md bg-blue-700 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                {connectingGmail ? 'Connecting…' : `Connect ${COMPANY_GMAIL}`}
+              </button>
+            )}
+          </div>
+
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-900 truncate">
@@ -1037,7 +1138,9 @@ function WorkspaceApp() {
         {agentProgress && (
           <div className="border-b border-blue-200 bg-blue-50 px-6 py-2.5 text-xs font-medium text-blue-900 flex items-center justify-between">
             <span>{agentProgress}</span>
-            <span className="font-mono text-blue-700">Live Web Research + Sequence Writer</span>
+            <span className="font-mono text-blue-700">
+              Business Model Audit + Personal Email Writer
+            </span>
           </div>
         )}
 
@@ -1085,6 +1188,9 @@ function WorkspaceApp() {
               profile={senderProfile}
               userDisplayName={user.displayName || ''}
               userEmail={user.email || ''}
+              connectedGmailEmail={connectedGmailEmail}
+              connectingGmail={connectingGmail}
+              onConnectCompanyGmail={handleConnectCompanyGmail}
               onSave={async (input) => {
                 await saveSenderProfile(user.uid, input, Boolean(senderProfile));
                 const fresh = await getSenderProfile(user.uid);
@@ -1097,9 +1203,10 @@ function WorkspaceApp() {
               leadsById={leadsById}
               campaignsById={campaignsById}
               hasGmailToken={Boolean(gmailToken)}
+              connectedGmailEmail={connectedGmailEmail}
               checkingReplies={checkingReplies}
               replySyncSummary={replySyncSummary}
-              onReconnectGmail={handleReconnectGmail}
+              onConnectCompanyGmail={handleConnectCompanyGmail}
               onCheckReplies={handleCheckReplies}
               onOpenLead={(lead) => setActiveLeadId(lead.id)}
               onRequestBatchSend={requestBatchSend}
@@ -1130,9 +1237,10 @@ function WorkspaceApp() {
                   type="button"
                   onClick={handleSeedSample}
                   disabled={seeding}
-                  className="rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {seeding ? 'Loading Sample…' : 'Load Orvixflo Sample'}
+                  <Table2 className="h-4 w-4 text-blue-700" />
+                  {seeding ? 'Importing Delhi NCR Sheet…' : 'Load Delhi NCR Sheet (15 Leads)'}
                 </button>
               </div>
               {!senderProfile && (
@@ -1363,9 +1471,11 @@ function WorkspaceApp() {
                             </td>
                             <td className="px-4 py-3">
                               <div className="font-medium text-slate-800">{lead.company}</div>
-                              {lead.researchSummary && (
-                                <div className="mt-0.5 text-xs text-slate-500 truncate max-w-[240px]">
-                                  {lead.researchSummary}
+                              {(lead.researchSummary || lead.notes) && (
+                                <div className="mt-0.5 text-xs text-slate-500 truncate max-w-[280px]">
+                                  {(lead.researchSummary || lead.notes || '')
+                                    .replace(/^Business Model:\s*/i, '')
+                                    .replace(/\s+/g, ' ')}
                                 </div>
                               )}
                             </td>
@@ -1438,8 +1548,8 @@ function WorkspaceApp() {
         initialTab={addLeadInitialTab}
         campaignName={activeCampaign?.name || ''}
         defaultIcp={activeCampaign?.targetIcp}
-        hasGoogleToken={Boolean(gmailToken)}
-        onReconnectGoogle={handleReconnectGmail}
+        hasGoogleToken={Boolean(googleToken || gmailToken)}
+        onReconnectGoogle={handleReconnectGoogle}
         onAddLeads={handleAddLeads}
         onClose={() => setAddLeadModalOpen(false)}
       />
@@ -1450,11 +1560,12 @@ function WorkspaceApp() {
         senderProfile={effectiveSenderProfile}
         messages={activeLeadMessages}
         hasGmailToken={Boolean(gmailToken)}
-        onReconnectGmail={handleReconnectGmail}
+        connectedGmailEmail={connectedGmailEmail}
+        onReconnectGmail={() => handleConnectCompanyGmail(COMPANY_GMAIL)}
         onClose={() => setActiveLeadId(null)}
         onRunResearch={async (lead) => {
           await runResearchForLead(lead);
-          showToast('success', `Saved live web research for ${lead.company}.`);
+          showToast('success', `Saved business-model audit & Orvixflo fit for ${lead.company}.`);
         }}
         onGenerateSequence={async (lead) => {
           await generateSequenceForLead(lead);

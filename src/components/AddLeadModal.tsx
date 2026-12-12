@@ -1,5 +1,14 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { X, Search, ExternalLink, ArrowRight, Table2, Check } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  X,
+  Search,
+  ExternalLink,
+  ArrowRight,
+  Table2,
+  Check,
+  Upload,
+  FileSpreadsheet,
+} from 'lucide-react';
 import { EMAIL_PATTERN, FIELD_LIMITS, type DiscoveredCompany } from '../types';
 import { discoverCompaniesWithAi } from '../lib/agentApi';
 import { getAccessToken } from '../lib/firebase';
@@ -7,7 +16,10 @@ import {
   extractSpreadsheetId,
   fetchSpreadsheetMetadata,
   fetchSheetTable,
+  fetchAttachedOrvixfloSheet,
+  parseCsvToTable,
   autoDetectSheetColumns,
+  buildLeadsFromSheetTable,
   type SheetMetadata,
   type SheetTableData,
   type SheetColumnMapping,
@@ -37,7 +49,22 @@ interface AddLeadModalProps {
 }
 
 function parseBulkLines(raw: string): { valid: LeadInput[]; invalidCount: number } {
-  const lines = raw
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: [], invalidCount: 0 };
+
+  // If the pasted text looks like a full CSV with headers (e.g. contains "Email" and "Company"), use the RFC 4180 table parser
+  const firstLine = trimmed.split(/\r?\n/)[0] || '';
+  if (/email/i.test(firstLine) && (/company/i.test(firstLine) || /name/i.test(firstLine))) {
+    const table = parseCsvToTable(trimmed);
+    const detected = autoDetectSheetColumns(table.headers);
+    if (detected.email >= 0) {
+      const res = buildLeadsFromSheetTable(table, detected, true);
+      return { valid: res.valid, invalidCount: res.skippedCount };
+    }
+  }
+
+  // Fallback for headerless lines: Full Name, email@company.com, Company, Role, Website
+  const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
@@ -46,9 +73,6 @@ function parseBulkLines(raw: string): { valid: LeadInput[]; invalidCount: number
   let invalidCount = 0;
 
   for (const line of lines) {
-    if (/^name\s*[,\t]/i.test(line) && /email/i.test(line)) {
-      continue;
-    }
     const sep = line.includes('\t') ? '\t' : ',';
     const parts = line.split(sep).map((p) => p.trim().replace(/^"|"$/g, ''));
     const [fullName, email, company, role, website] = parts;
@@ -65,79 +89,6 @@ function parseBulkLines(raw: string): { valid: LeadInput[]; invalidCount: number
     }
   }
   return { valid, invalidCount };
-}
-
-function buildLeadsFromSheet(
-  table: SheetTableData | null,
-  mapping: SheetColumnMapping,
-  includeExtraColumns: boolean
-): { valid: LeadInput[]; skippedCount: number } {
-  if (!table || mapping.email < 0) {
-    return { valid: [], skippedCount: table?.rows.length ?? 0 };
-  }
-
-  const mappedIndices = new Set(
-    [
-      mapping.fullName,
-      mapping.email,
-      mapping.company,
-      mapping.role,
-      mapping.website,
-      mapping.notes,
-    ].filter((i) => i >= 0)
-  );
-
-  const valid: LeadInput[] = [];
-  let skippedCount = 0;
-
-  for (const row of table.rows) {
-    const email = (row[mapping.email] ?? '').trim();
-    if (!email || !EMAIL_PATTERN.test(email)) {
-      skippedCount++;
-      continue;
-    }
-
-    const rawName = mapping.fullName >= 0 ? (row[mapping.fullName] ?? '').trim() : '';
-    const emailLocal = email.split('@')[0]?.replace(/[._-]+/g, ' ') || 'Contact';
-    const fallbackName = emailLocal
-      .split(' ')
-      .filter(Boolean)
-      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-      .join(' ');
-    const fullName = (rawName || fallbackName).slice(0, FIELD_LIMITS.fullName);
-
-    const rawCompany = mapping.company >= 0 ? (row[mapping.company] ?? '').trim() : '';
-    const domainPart = (email.split('@')[1] ?? '').split('.')[0] || 'Company';
-    const fallbackCompany = domainPart.charAt(0).toUpperCase() + domainPart.slice(1);
-    const company = (rawCompany || fallbackCompany).slice(0, FIELD_LIMITS.company);
-
-    const role = mapping.role >= 0 ? (row[mapping.role] ?? '').trim().slice(0, FIELD_LIMITS.role) : '';
-    const website =
-      mapping.website >= 0 ? (row[mapping.website] ?? '').trim().slice(0, FIELD_LIMITS.website) : '';
-
-    const noteParts: string[] = [];
-    if (mapping.notes >= 0 && row[mapping.notes]?.trim()) {
-      noteParts.push(row[mapping.notes].trim());
-    }
-    if (includeExtraColumns) {
-      table.headers.forEach((header, idx) => {
-        if (!mappedIndices.has(idx) && row[idx]?.trim()) {
-          noteParts.push(`${header}: ${row[idx].trim()}`);
-        }
-      });
-    }
-
-    valid.push({
-      fullName,
-      email: email.slice(0, FIELD_LIMITS.email),
-      company,
-      role,
-      website,
-      notes: noteParts.join(' | ').slice(0, FIELD_LIMITS.notes),
-    });
-  }
-
-  return { valid, skippedCount };
 }
 
 export const AddLeadModal: React.FC<AddLeadModalProps> = ({
@@ -160,9 +111,10 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
   const [website, setWebsite] = useState('');
   const [notes, setNotes] = useState('');
 
-  // Google Sheets state
+  // Sheet / CSV state
   const [sheetUrl, setSheetUrl] = useState('');
   const [loadingSheet, setLoadingSheet] = useState(false);
+  const [sheetSourceTitle, setSheetSourceTitle] = useState('');
   const [sheetMeta, setSheetMeta] = useState<SheetMetadata | null>(null);
   const [selectedTabName, setSelectedTabName] = useState('');
   const [sheetTable, setSheetTable] = useState<SheetTableData | null>(null);
@@ -175,6 +127,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
     notes: -1,
   });
   const [includeExtraCols, setIncludeExtraCols] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Bulk CSV state
   const [bulkText, setBulkText] = useState('');
@@ -206,7 +159,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
   }, [open, initialTab, defaultIcp]);
 
   const sheetParsed = useMemo(
-    () => buildLeadsFromSheet(sheetTable, mapping, includeExtraCols),
+    () => buildLeadsFromSheetTable(sheetTable, mapping, includeExtraCols),
     [sheetTable, mapping, includeExtraCols]
   );
 
@@ -214,16 +167,63 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
 
   if (!open) return null;
 
-  const loadTabData = async (token: string, spreadsheetId: string, tabName: string) => {
+  const applyLoadedTable = (title: string, table: SheetTableData, meta: SheetMetadata | null) => {
+    setSheetSourceTitle(title);
+    setSheetMeta(meta);
+    setSheetTable(table);
+    setMapping(autoDetectSheetColumns(table.headers));
+    if (table.rows.length === 0) {
+      setError('This sheet has no data rows below the header.');
+    }
+  };
+
+  const handleLoadAttachedDelhiNcrSheet = async () => {
+    setLoadingSheet(true);
+    setError(null);
+    try {
+      const table = await fetchAttachedOrvixfloSheet();
+      applyLoadedTable('Orvixflo Delhi NCR Leads (Connected Sheet)', table, null);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to load the Orvixflo Delhi NCR leads sheet.'
+      );
+    } finally {
+      setLoadingSheet(false);
+    }
+  };
+
+  const handleCsvFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLoadingSheet(true);
+    setError(null);
+    try {
+      const text = await file.text();
+      const table = parseCsvToTable(text);
+      if (table.headers.length === 0) {
+        setError('Could not detect any columns in this CSV file.');
+        return;
+      }
+      applyLoadedTable(file.name, table, null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to read CSV file.');
+    } finally {
+      setLoadingSheet(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const loadTabData = async (
+    token: string,
+    spreadsheetId: string,
+    tabName: string,
+    meta: SheetMetadata
+  ) => {
     setLoadingSheet(true);
     setError(null);
     try {
       const table = await fetchSheetTable(token, spreadsheetId, tabName);
-      setSheetTable(table);
-      setMapping(autoDetectSheetColumns(table.headers));
-      if (table.rows.length === 0) {
-        setError(`The tab "${tabName}" has no data rows below the header.`);
-      }
+      applyLoadedTable(meta.title, table, meta);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load sheet tab.');
     } finally {
@@ -231,7 +231,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
     }
   };
 
-  const handleLoadSheet = async (e: React.FormEvent) => {
+  const handleLoadGoogleSheet = async (e: React.FormEvent) => {
     e.preventDefault();
     const token = getAccessToken();
     if (!token) {
@@ -250,21 +250,21 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
     setError(null);
     try {
       const meta = await fetchSpreadsheetMetadata(token, spreadsheetId);
-      setSheetMeta(meta);
       if (meta.sheetNames.length === 0) {
         setError('This spreadsheet does not contain any readable tabs.');
+        setSheetMeta(null);
         setSheetTable(null);
         return;
       }
       const firstTab = meta.sheetNames[0];
       setSelectedTabName(firstTab);
-      await loadTabData(token, spreadsheetId, firstTab);
+      await loadTabData(token, spreadsheetId, firstTab, meta);
     } catch (err) {
       setSheetMeta(null);
       setSheetTable(null);
       setError(
         err instanceof Error && err.message === 'GOOGLE_AUTH_EXPIRED'
-          ? 'Your Google session expired. Click "Reconnect Google" below and try again.'
+          ? 'Your Google session expired. Click "Connect Google Sheets & Gmail" below and try again.'
           : err instanceof Error
             ? err.message
             : 'Could not open Google Sheet.'
@@ -278,7 +278,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
     setSelectedTabName(nextTab);
     const token = getAccessToken();
     if (token && sheetMeta) {
-      await loadTabData(token, sheetMeta.spreadsheetId, nextTab);
+      await loadTabData(token, sheetMeta.spreadsheetId, nextTab, sheetMeta);
     }
   };
 
@@ -293,7 +293,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
       await onAddLeads(sheetParsed.valid.slice(0, 100));
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to import prospects from Google Sheet.');
+      setError(err instanceof Error ? err.message : 'Failed to import prospects from sheet.');
     } finally {
       setSaving(false);
     }
@@ -333,14 +333,14 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
   const handleBulkSubmit = async () => {
     if (bulkParsed.valid.length === 0) {
       setError(
-        'No valid rows found. Format each line as: Full Name, email@company.com, Company, Role, Website'
+        'No valid rows found. Paste a CSV with headers (including Email & Company) or lines formatted as: Full Name, email@company.com, Company, Role, Website'
       );
       return;
     }
     setSaving(true);
     setError(null);
     try {
-      await onAddLeads(bulkParsed.valid.slice(0, 50));
+      await onAddLeads(bulkParsed.valid.slice(0, 100));
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to import prospects.');
@@ -388,7 +388,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div>
             <h2 id="add-lead-modal-title" className="text-base font-semibold text-slate-900">
-              Add Prospects
+              Import &amp; Add Prospects
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">Campaign: {campaignName}</p>
           </div>
@@ -407,7 +407,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
           <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
             {(
               [
-                { id: 'sheet', label: 'Google Sheet' },
+                { id: 'sheet', label: 'Google Sheet / CSV' },
                 { id: 'single', label: 'Single Prospect' },
                 { id: 'bulk', label: 'Bulk CSV Paste' },
                 { id: 'discover', label: 'AI Company Discovery' },
@@ -439,35 +439,70 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
             </div>
           )}
 
-          {/* TAB 1: GOOGLE SHEETS DIRECT IMPORTER */}
+          {/* TAB 1: GOOGLE SHEETS & CSV FILE IMPORTER */}
           {tab === 'sheet' && (
             <div className="space-y-5">
-              {!hasGoogleToken ? (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center space-y-3">
-                  <p className="text-sm font-semibold text-slate-900">
-                    Connect Google to read your client spreadsheet
-                  </p>
-                  <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                    Sign in with Google so Cadence can read your Google Sheet columns (client name,
-                    email, company, and any extra context columns) directly into this campaign.
-                  </p>
-                  <div className="pt-1 flex justify-center">
+              {/* Quick-Connect Connected Orvixflo Delhi NCR Sheet + Local CSV Upload */}
+              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <FileSpreadsheet className="h-5 w-5 text-blue-700 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-900">
+                      Orvixflo Delhi NCR Leads Sheet
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      16 companies across EPR Compliance, Real Estate, D2C &amp; Logistics — loads
+                      decision makers, websites, emails, and automation angles automatically.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleLoadAttachedDelhiNcrSheet}
+                    disabled={loadingSheet}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Table2 className="h-3.5 w-3.5" />
+                    {loadingSheet ? 'Loading…' : 'Load Delhi NCR Sheet'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={loadingSheet}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Upload CSV
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".csv,.txt"
+                    onChange={handleCsvFileUpload}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+
+              {/* Live Google Sheets URL Connector */}
+              <div className="space-y-2 border-t border-slate-200 pt-4">
+                <p className="text-xs font-medium text-slate-700">
+                  Or connect a live Google Sheet by URL
+                </p>
+                {!hasGoogleToken ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3">
+                    <p className="text-xs text-slate-600">
+                      Connect Google once to read any Google Sheet directly from your Drive.
+                    </p>
                     <GoogleSignInButton
                       onClick={onReconnectGoogle}
                       label="Connect Google Sheets & Gmail"
                       compact
                     />
                   </div>
-                </div>
-              ) : (
-                <>
-                  <form onSubmit={handleLoadSheet} className="space-y-2">
-                    <label
-                      htmlFor="google-sheet-url"
-                      className="block text-xs font-medium text-slate-700"
-                    >
-                      Google Sheet Link or Spreadsheet ID
-                    </label>
+                ) : (
+                  <form onSubmit={handleLoadGoogleSheet} className="space-y-2">
                     <div className="flex gap-2">
                       <input
                         id="google-sheet-url"
@@ -483,152 +518,157 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Table2 className="h-3.5 w-3.5" />
-                        {loadingSheet ? 'Loading…' : 'Load Sheet'}
+                        {loadingSheet ? 'Loading…' : 'Load Google Sheet'}
                       </button>
                     </div>
-                    <p className="text-xs text-slate-500">
-                      Every extra column in your sheet (industry, notes, pain point, LinkedIn, etc.)
-                      is preserved so the AI writes a genuine, personal cold email instead of
-                      generic templates.
-                    </p>
                   </form>
+                )}
+              </div>
 
-                  {sheetMeta && sheetTable && (
-                    <div className="space-y-4 border-t border-slate-200 pt-4">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <p className="text-sm font-semibold text-slate-900">{sheetMeta.title}</p>
-                          <p className="font-mono text-xs text-slate-500 tabular-nums">
-                            {sheetTable.rows.length} row{sheetTable.rows.length === 1 ? '' : 's'} ·{' '}
-                            {sheetTable.headers.length} column
-                            {sheetTable.headers.length === 1 ? '' : 's'}
-                          </p>
-                        </div>
-
-                        {sheetMeta.sheetNames.length > 1 && (
-                          <div className="flex items-center gap-2">
-                            <label
-                              htmlFor="sheet-tab-select"
-                              className="text-xs font-medium text-slate-600"
-                            >
-                              Tab:
-                            </label>
-                            <select
-                              id="sheet-tab-select"
-                              value={selectedTabName}
-                              onChange={(e) => handleTabChange(e.target.value)}
-                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-                            >
-                              {sheetMeta.sheetNames.map((name) => (
-                                <option key={name} value={name}>
-                                  {name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Column Mapping Grid */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-                        {(
-                          [
-                            { key: 'email', label: 'Email (Required)' },
-                            { key: 'fullName', label: 'Client Name' },
-                            { key: 'company', label: 'Company' },
-                            { key: 'role', label: 'Role / Title' },
-                            { key: 'website', label: 'Website' },
-                            { key: 'notes', label: 'Primary Notes' },
-                          ] as Array<{ key: keyof SheetColumnMapping; label: string }>
-                        ).map((field) => (
-                          <div key={field.key}>
-                            <label className="block text-[11px] font-medium text-slate-600">
-                              {field.label}
-                            </label>
-                            <select
-                              value={mapping[field.key]}
-                              onChange={(e) =>
-                                setMapping((prev) => ({
-                                  ...prev,
-                                  [field.key]: Number(e.target.value),
-                                }))
-                              }
-                              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-                            >
-                              <option value={-1}>— Not mapped —</option>
-                              {sheetTable.headers.map((h, idx) => (
-                                <option key={idx} value={idx}>
-                                  {h}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ))}
-                      </div>
-
-                      <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={includeExtraCols}
-                          onChange={(e) => setIncludeExtraCols(e.target.checked)}
-                          className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
-                        />
-                        <span>
-                          Include all other sheet columns as personal context notes for the AI
-                          writer
-                        </span>
-                      </label>
-
-                      {/* Preview Table */}
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs text-slate-600">
-                          <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 font-mono tabular-nums">
-                            <Check className="h-3.5 w-3.5" />
-                            {sheetParsed.valid.length} valid prospect
-                            {sheetParsed.valid.length === 1 ? '' : 's'} ready
-                            {sheetParsed.skippedCount > 0
-                              ? ` · ${sheetParsed.skippedCount} skipped (invalid/empty email)`
-                              : ''}
-                          </span>
-                          <span className="text-slate-400">Previewing first 5 rows</span>
-                        </div>
-
-                        {sheetParsed.valid.length > 0 && (
-                          <div className="overflow-x-auto rounded-lg border border-slate-200">
-                            <table className="w-full text-left text-xs">
-                              <thead>
-                                <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                                  <th className="px-3 py-2 font-medium">Name</th>
-                                  <th className="px-3 py-2 font-medium">Email</th>
-                                  <th className="px-3 py-2 font-medium">Company</th>
-                                  <th className="px-3 py-2 font-medium">Context Notes</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-200">
-                                {sheetParsed.valid.slice(0, 5).map((item, idx) => (
-                                  <tr key={idx}>
-                                    <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">
-                                      {item.fullName}
-                                    </td>
-                                    <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
-                                      {item.email}
-                                    </td>
-                                    <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
-                                      {item.company}
-                                    </td>
-                                    <td className="px-3 py-2 text-slate-500 max-w-[220px] truncate">
-                                      {item.notes || '—'}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
+              {/* Column Mapper & Preview Table */}
+              {sheetTable && (
+                <div className="space-y-4 border-t border-slate-200 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">{sheetSourceTitle}</p>
+                      <p className="font-mono text-xs text-slate-500 tabular-nums">
+                        {sheetTable.rows.length} row{sheetTable.rows.length === 1 ? '' : 's'} ·{' '}
+                        {sheetTable.headers.length} column
+                        {sheetTable.headers.length === 1 ? '' : 's'}
+                      </p>
                     </div>
-                  )}
-                </>
+
+                    {sheetMeta && sheetMeta.sheetNames.length > 1 && (
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor="sheet-tab-select"
+                          className="text-xs font-medium text-slate-600"
+                        >
+                          Tab:
+                        </label>
+                        <select
+                          id="sheet-tab-select"
+                          value={selectedTabName}
+                          onChange={(e) => handleTabChange(e.target.value)}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                        >
+                          {sheetMeta.sheetNames.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Column Mapping Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+                    {(
+                      [
+                        { key: 'email', label: 'Email (Required)' },
+                        { key: 'fullName', label: 'Client / Decision Maker' },
+                        { key: 'company', label: 'Company' },
+                        { key: 'role', label: 'Role / Title (auto-parsed if blank)' },
+                        { key: 'website', label: 'Website' },
+                        { key: 'notes', label: 'Pitch / Primary Notes' },
+                      ] as Array<{ key: keyof SheetColumnMapping; label: string }>
+                    ).map((field) => (
+                      <div key={field.key}>
+                        <label className="block text-[11px] font-medium text-slate-600">
+                          {field.label}
+                        </label>
+                        <select
+                          value={mapping[field.key]}
+                          onChange={(e) =>
+                            setMapping((prev) => ({
+                              ...prev,
+                              [field.key]: Number(e.target.value),
+                            }))
+                          }
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                        >
+                          <option value={-1}>— Auto / Not mapped —</option>
+                          {sheetTable.headers.map((h, idx) => (
+                            <option key={idx} value={idx}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeExtraCols}
+                      onChange={(e) => setIncludeExtraCols(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                    />
+                    <span>
+                      Keep all extra columns (Tier, Industry, Location, Phone, etc.) so the AI
+                      audits each business model accurately
+                    </span>
+                  </label>
+
+                  {/* Preview Table */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 font-mono tabular-nums">
+                        <Check className="h-3.5 w-3.5" />
+                        {sheetParsed.valid.length} valid email prospect
+                        {sheetParsed.valid.length === 1 ? '' : 's'} ready
+                        {sheetParsed.skippedCount > 0
+                          ? ` · ${sheetParsed.skippedCount} skipped (${
+                              sheetParsed.skippedLabels.length > 0
+                                ? `no direct email: ${sheetParsed.skippedLabels.slice(0, 2).join(', ')}`
+                                : 'no valid email'
+                            })`
+                          : ''}
+                      </span>
+                      <span className="text-slate-400">Previewing first 6 rows</span>
+                    </div>
+
+                    {sheetParsed.valid.length > 0 && (
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                              <th className="px-3 py-2 font-medium">Decision Maker</th>
+                              <th className="px-3 py-2 font-medium">Company</th>
+                              <th className="px-3 py-2 font-medium">Email</th>
+                              <th className="px-3 py-2 font-medium">Business Context</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200">
+                            {sheetParsed.valid.slice(0, 6).map((item, idx) => (
+                              <tr key={idx}>
+                                <td className="px-3 py-2 whitespace-nowrap">
+                                  <div className="font-medium text-slate-900">{item.fullName}</div>
+                                  {item.role && (
+                                    <div className="text-[11px] text-slate-500 max-w-[160px] truncate">
+                                      {item.role}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">
+                                  {item.company}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
+                                  {item.email}
+                                </td>
+                                <td className="px-3 py-2 text-slate-500 max-w-[240px] truncate">
+                                  {item.notes || '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -648,7 +688,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                     maxLength={FIELD_LIMITS.fullName}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Jordan Patel"
+                    placeholder="e.g. Abhishek Chaturvedi"
                     className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
@@ -663,7 +703,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                     maxLength={FIELD_LIMITS.email}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="jordan@company.com"
+                    placeholder="name@company.in"
                     className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
@@ -684,7 +724,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                     maxLength={FIELD_LIMITS.company}
                     value={company}
                     onChange={(e) => setCompany(e.target.value)}
-                    placeholder="e.g. Acme Logistics"
+                    placeholder="e.g. Standphill India"
                     className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
@@ -698,7 +738,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                     maxLength={FIELD_LIMITS.role}
                     value={role}
                     onChange={(e) => setRole(e.target.value)}
-                    placeholder="e.g. Founder / Head of Ops"
+                    placeholder="e.g. Founder / Director of Operations"
                     className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
@@ -706,7 +746,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700" htmlFor="lead-website">
-                  Company Website (helps AI research accurately)
+                  Company Website (used for live Business Model Audit)
                 </label>
                 <input
                   id="lead-website"
@@ -714,14 +754,14 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                   maxLength={FIELD_LIMITS.website}
                   value={website}
                   onChange={(e) => setWebsite(e.target.value)}
-                  placeholder="https://company.com"
+                  placeholder="https://company.in"
                   className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700" htmlFor="lead-notes">
-                  Personal Context / Sheet Notes (optional)
+                  Business Context / Automation Angle (optional)
                 </label>
                 <textarea
                   id="lead-notes"
@@ -729,7 +769,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                   maxLength={FIELD_LIMITS.notes}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Something specific about their workflow, tech stack, podcast, post, or mutual connection"
+                  placeholder="Industry, location, workflow pain point, or automation idea to investigate"
                   className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                 />
               </div>
@@ -740,17 +780,22 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
           {tab === 'bulk' && (
             <div className="space-y-4">
               <p className="text-xs leading-relaxed text-slate-600">
-                Paste comma- or tab-separated rows (one prospect per line) in this column order:
-                <span className="ml-1 font-mono text-slate-900">
+                Paste any CSV with headers (including quoted commas, e.g.{' '}
+                <span className="font-mono text-slate-900">
+                  Tier,Industry,Company,Location,Decision Maker / Notes,Website,Email,...
+                </span>
+                ) or simple lines as{' '}
+                <span className="font-mono text-slate-900">
                   Full Name, Email, Company, Role, Website
                 </span>
+                .
               </p>
               <textarea
                 rows={7}
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
                 placeholder={
-                  'Alex Rivera, alex@acme.io, Acme Cloud, CTO, https://acme.io\nPriya Nair, priya@northstar.dev, Northstar, Head of Ops, https://northstar.dev'
+                  'Tier,Industry,Company,Location,Decision Maker / Notes,Website,Email,Phone,Automation to Pitch\nTier 1,EPR Compliance,Standphill India,"Greater Noida West, UP","Abhishek Chaturvedi (Director)",standphillindia.in,info@standphillindia.in,+91...,Automated KYC validation'
                 }
                 className="w-full rounded-lg border border-slate-300 px-3 py-2.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
@@ -759,7 +804,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                   {bulkParsed.valid.length} valid row{bulkParsed.valid.length === 1 ? '' : 's'} ready
                   {bulkParsed.invalidCount > 0 ? ` · ${bulkParsed.invalidCount} skipped` : ''}
                 </span>
-                <span>Up to 50 prospects per batch</span>
+                <span>Up to 100 prospects per batch</span>
               </div>
             </div>
           )}
@@ -772,7 +817,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                   type="text"
                   value={icpQuery}
                   onChange={(e) => setIcpQuery(e.target.value)}
-                  placeholder="e.g. D2C e-commerce brands or SaaS teams scaling ops and data pipelines"
+                  placeholder="e.g. Delhi NCR logistics, EPR compliance, real estate, or D2C brands"
                   className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                 />
                 <button

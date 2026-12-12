@@ -2,15 +2,17 @@ import React, { useState } from 'react';
 import { RefreshCw, Send, Search } from 'lucide-react';
 import type { Campaign, Lead, OutreachMessage } from '../types';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { COMPANY_GMAIL } from '../lib/firebase';
 
 interface OutreachQueueViewProps {
   messages: OutreachMessage[];
   leadsById: Map<string, Lead>;
   campaignsById: Map<string, Campaign>;
   hasGmailToken: boolean;
+  connectedGmailEmail: string | null;
   checkingReplies: boolean;
   replySyncSummary: string | null;
-  onReconnectGmail: () => void;
+  onConnectCompanyGmail: (loginHint?: string) => void;
   onCheckReplies: () => void;
   onOpenLead: (lead: Lead) => void;
   onRequestBatchSend: (items: Array<{ lead: Lead; message: OutreachMessage }>) => void;
@@ -23,9 +25,10 @@ export const OutreachQueueView: React.FC<OutreachQueueViewProps> = ({
   leadsById,
   campaignsById,
   hasGmailToken,
+  connectedGmailEmail,
   checkingReplies,
   replySyncSummary,
-  onReconnectGmail,
+  onConnectCompanyGmail,
   onCheckReplies,
   onOpenLead,
   onRequestBatchSend,
@@ -72,20 +75,48 @@ export const OutreachQueueView: React.FC<OutreachQueueViewProps> = ({
             Outbox &amp; Replies
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Review generated sequences, batch-send approved drafts, and check Gmail threads for
-            prospect replies.
+            {connectedGmailEmail ? (
+              <>
+                Sending from{' '}
+                <span
+                  className={`font-mono font-medium ${
+                    connectedGmailEmail.toLowerCase() === COMPANY_GMAIL
+                      ? 'text-emerald-700'
+                      : 'text-amber-700'
+                  }`}
+                >
+                  {connectedGmailEmail}
+                </span>
+                {' · '}Review generated sequences, batch-send approved drafts, and check threads
+                for replies.
+              </>
+            ) : (
+              <>
+                Connect <span className="font-mono text-slate-800">{COMPANY_GMAIL}</span> to
+                batch-send approved drafts and check Gmail threads for replies.
+              </>
+            )}
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!hasGmailToken ? (
             <GoogleSignInButton
-              onClick={onReconnectGmail}
-              label="Connect Gmail for Sync & Send"
+              onClick={() => onConnectCompanyGmail(COMPANY_GMAIL)}
+              label={`Connect ${COMPANY_GMAIL}`}
               compact
             />
           ) : (
             <>
+              {connectedGmailEmail?.toLowerCase() !== COMPANY_GMAIL && (
+                <button
+                  type="button"
+                  onClick={() => onConnectCompanyGmail(COMPANY_GMAIL)}
+                  className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Switch to {COMPANY_GMAIL}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCheckReplies}

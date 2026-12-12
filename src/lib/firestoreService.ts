@@ -11,7 +11,12 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db, auth, handleFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  fetchAttachedOrvixfloSheet,
+  autoDetectSheetColumns,
+  buildLeadsFromSheetTable,
+} from './sheets';
 import {
   FIELD_LIMITS,
   EMAIL_PATTERN,
@@ -488,46 +493,22 @@ export async function markMessageReplied(
 }
 
 export async function seedSampleCampaign(uid: string): Promise<string> {
-  const userEmail = auth.currentUser?.email || '';
   const campaignId = await createCampaign(uid, {
-    name: 'Orvixflo — AI Automation & ETL Pipeline Outreach',
+    name: 'Orvixflo — Delhi NCR Client Outreach',
     targetIcp:
-      'Founders, COOs, and Heads of Ops/Engineering at growing startups and SMBs dealing with manual spreadsheet handoffs, disconnected CRM/ERP data, repetitive PDF/invoice processing, or messy BI reporting.',
+      'Delhi NCR founders and operations directors across EPR & Regulatory Compliance, Real Estate Channel Partners, D2C Brands, and Logistics & Warehousing.',
     offerAngle:
-      'We replace brittle manual ops and scattered spreadsheets with clean ETL data pipelines and practical AI workflows—fixed-scope builds shipped in 2–4 weeks where your team owns 100% of the code.',
-    ctaGoal: 'Worth a quick 10-minute chat to see if any manual data workflows are worth automating?',
+      'Audit each company’s business model and replace high-friction manual workflows (OCR/KYC document validation, Tally/ERP data pipelines, WhatsApp lead qualification & support bots, internal RAG assistants) with fixed-scope 2–4 week builds where clients own 100% of the code.',
+    ctaGoal: 'Open to a quick 10-minute chat or coffee in Delhi NCR to see if this saves your team hours?',
     tone: 'Founder-to-Founder',
     sequenceSteps: 3,
   });
 
-  const sampleLeads = [
-    {
-      fullName: 'Rohan Mehta',
-      email: userEmail || 'rohan@example.com',
-      role: 'Co-Founder & COO',
-      company: 'Shiprocket',
-      website: 'https://www.shiprocket.in',
-      notes: 'High-volume logistics ops; likely syncing order data, invoices, and multi-channel reports.',
-    },
-    {
-      fullName: 'Ananya Sharma',
-      email: userEmail || 'ananya@example.com',
-      role: 'Head of Revenue Operations',
-      company: 'Razorpay',
-      website: 'https://razorpay.com',
-      notes: 'Fast-moving B2B sales & merchant onboarding; cares about clean CRM lead enrichment.',
-    },
-    {
-      fullName: 'Vikram Nair',
-      email: userEmail || 'vikram@example.com',
-      role: 'VP of Engineering',
-      company: 'Zoho',
-      website: 'https://www.zoho.com',
-      notes: 'Deep engineering culture; respects pragmatic "simplest thing that works" architecture.',
-    },
-  ];
+  const table = await fetchAttachedOrvixfloSheet();
+  const mapping = autoDetectSheetColumns(table.headers);
+  const parsed = buildLeadsFromSheetTable(table, mapping, true);
 
-  for (const lead of sampleLeads) {
+  for (const lead of parsed.valid) {
     await createLead(uid, { campaignId, ...lead });
   }
 

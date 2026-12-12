@@ -52,7 +52,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // 1. Live Web Research on a Prospect & Company using Google Search Grounding
+  // 1. Live Business Model Audit & Orvixflo Opportunity Analysis (Google Search Grounding)
   app.post('/api/agent/research', async (req, res) => {
     try {
       const fullName = sanitizeInput(req.body?.fullName, 140);
@@ -69,25 +69,32 @@ async function startServer() {
 
       const ai = getAiClient();
       const prompt = [
-        `Research this potential client and their company so a founder can write a genuinely human, personal cold email (NOT generic AI flattery):`,
-        `Prospect: ${fullName}${role ? ` (${role})` : ''}`,
-        `Company: ${company}${website ? ` (${website})` : ''}`,
-        notes ? `Details from our client spreadsheet: ${notes}` : '',
-        targetIcp ? `Sender ICP context: ${targetIcp}` : '',
-        offerAngle ? `Sender offer angle: ${offerAngle}` : '',
+        `You are a senior solutions architect at Orvixflo (https://www.orvixflo.com/, a Delhi NCR AI automation & data engineering team).`,
+        `Orvixflo builds practical, production-grade AI workflows, unified ETL data pipelines, OCR/vision document & invoice extraction (into Tally/ERP/CRM), CRM lead enrichment & routing, and guardrailed WhatsApp/Slack/web RAG assistants. Fixed-scope builds ship in 2-4 weeks and clients own 100% of the code.`,
         '',
-        `Use Google Search to gather real, concrete facts about ${company} (what they actually build/sell, how they operate, recent launches, hiring, integrations, or public posts by ${fullName} or their team).`,
-        `Look specifically for operational or data signals: multiple tools/channels to sync, growing customer volume, manual reporting/document workflows, or scaling pains.`,
-        `Format your response with EXACTLY these two sections and nothing else:`,
+        `Audit this potential client's business model via live Google Search so our founder can see exactly where Orvixflo can improve/help them and make a genuine personal connection:`,
+        `Decision Maker: ${fullName}${role ? ` (${role})` : ''}`,
+        `Company: ${company}${website ? ` (Website: ${website})` : ''}`,
+        notes ? `Client Sheet Data (Industry, Location, Proposed Automation, Notes): ${notes}` : '',
+        targetIcp ? `Campaign ICP context: ${targetIcp}` : '',
+        offerAngle ? `Campaign offer angle: ${offerAngle}` : '',
         '',
-        `SUMMARY:`,
-        `Write 3-4 plain, factual sentences describing what ${company} actually does, any concrete recent move, and where manual ops, data pipelines, or workflow bottlenecks likely show up for ${role || 'their team'}.`,
+        `Use Google Search to check ${company}${website ? ` (${website})` : ''}: understand how their business model actually works (who their customers are, what products/services or verticals they run, regulatory/portal/support/fulfillment touchpoints, and any recent news or specific offerings on their site).`,
+        `Then diagnose the highest-ROI operational bottleneck in their business model where Orvixflo can practically help them (validate and sharpen the sheet's Automation to Pitch if present, or highlight an even sharper workflow improvement grounded in their real business).`,
+        '',
+        `Format your response with EXACTLY these three sections and nothing else:`,
+        '',
+        `BUSINESS_MODEL:`,
+        `Write 2-3 clear, factual sentences explaining how ${company} makes money, who they serve, and where operational complexity or manual work actually happens in their day-to-day workflow.`,
+        '',
+        `ORVIXFLO_OPPORTUNITY:`,
+        `Write 2-3 specific, practical sentences explaining where Orvixflo can improve or help ${company} (name the exact bottleneck and the simplest 2-4 week automation, OCR/ETL pipeline, CRM sync, or WhatsApp/RAG workflow that directly saves team hours or captures lost revenue).`,
         '',
         `HOOKS:`,
-        `- Hook 1 (a genuine, grounded 1:1 observation about something specific they do or shipped — zero generic flattery)`,
-        `- Hook 2 (a practical workflow/data/ETL question or shared-context connection tailored to their business model)`,
-        `- Hook 3 (a specific angle linking a real friction point at ${company} to a simple, practical fix)`,
-        `Keep every hook grounded in real findings or the client sheet details. Never invent facts, stats, or fake compliments.`,
+        `- Hook 1 (a genuine 1:1 personal touch grounded in ${company}'s specific offering, ${fullName}'s role, or local Delhi NCR context — zero generic flattery)`,
+        `- Hook 2 (a sharp operational insight showing you actually understood their business model and daily friction)`,
+        `- Hook 3 (a concrete, low-friction Orvixflo improvement idea or peer question tailored specifically to ${company})`,
+        `Keep everything grounded in real search findings and the client sheet. Never invent fake metrics, fake press mentions, or sycophantic compliments.`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -103,13 +110,29 @@ async function startServer() {
 
       const rawText = (response.text ?? '').trim();
 
-      let summary = rawText;
+      let businessModel = '';
+      let opportunity = '';
       const hooks: string[] = [];
 
-      const summaryMatch = rawText.match(/SUMMARY:\s*([\s\S]*?)(?=HOOKS:|$)/i);
-      if (summaryMatch && summaryMatch[1]) {
-        summary = summaryMatch[1].trim();
+      const bmMatch = rawText.match(/BUSINESS_MODEL:\s*([\s\S]*?)(?=ORVIXFLO_OPPORTUNITY:|HOOKS:|$)/i);
+      if (bmMatch && bmMatch[1]) {
+        businessModel = bmMatch[1].trim();
       }
+
+      const oppMatch = rawText.match(/ORVIXFLO_OPPORTUNITY:\s*([\s\S]*?)(?=HOOKS:|$)/i);
+      if (oppMatch && oppMatch[1]) {
+        opportunity = oppMatch[1].trim();
+      }
+
+      const summary =
+        businessModel || opportunity
+          ? [
+              businessModel ? `Business Model:\n${businessModel}` : '',
+              opportunity ? `Where Orvixflo Can Help:\n${opportunity}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          : rawText;
 
       const hooksMatch = rawText.match(/HOOKS:\s*([\s\S]*)$/i);
       if (hooksMatch && hooksMatch[1]) {
@@ -140,7 +163,7 @@ async function startServer() {
         sources,
       });
     } catch (err) {
-      return handleApiError(res, err, 'Failed to research prospect.');
+      return handleApiError(res, err, 'Failed to audit prospect business model.');
     }
   });
 
@@ -166,24 +189,26 @@ async function startServer() {
         'We build practical, production-grade AI automation, unified ETL data pipelines, automated document/invoice extraction, CRM lead routing, and RAG assistants. We pick the simplest architecture that reliably works—fixed-scope builds go live in 2–4 weeks and clients own 100% of the code.';
       const socialProof =
         sanitizeInput(sender.socialProof, 1200) ||
-        'Built by engineers and operators who have scaled B2B startups, working across Python, FastAPI, n8n, LangGraph, PostgreSQL/pgvector, GCP, and AWS.';
+        'Delhi NCR-based engineering team working across Python, FastAPI, n8n, LangGraph, PostgreSQL/pgvector, GCP, and AWS.';
 
       const ai = getAiClient();
       const systemInstruction = [
         'You write 1-to-1 cold emails as a thoughtful founder and engineer writing directly from your own inbox.',
-        'Your #1 job is to create a genuine personal connection so the email NEVER reads like AI slop or an automated template.',
+        'Your #1 job is to create a genuine personal connection grounded in their actual business model so the email NEVER reads like AI slop or an automated blast.',
         '',
         'STRICT ANTI-AI-SLOP RULES (NEVER VIOLATE):',
         '- BANNED OPENERS: Never write "I hope this finds you well", "I came across your profile", "I was really impressed by", "Congratulations on", "Reaching out because", "In today\'s fast-paced", or "As a fellow".',
         '- BANNED AI BUZZWORDS: Never use "delve", "leverage", "streamline", "supercharge", "unlock", "elevate", "transform", "seamlessly", "robust", "cutting-edge", "game-changer", "synergy", "revolutionize", "harness", "tailored solution", "end-to-end", or "optimize your workflow".',
         '- BANNED FORMATTING TELLS: Do NOT use em-dashes (—). Do NOT use bullet point lists inside cold emails. Do NOT use exclamation marks in subject lines. Do NOT sound like a marketing brochure.',
         '',
-        'HOW TO SOUND GENUINELY HUMAN:',
-        '- Write like a real person typing a quick, thoughtful note in 60 seconds: plain everyday words, contractions ("we\'ve", "don\'t", "it\'s"), short 1-2 sentence paragraphs.',
-        '- Open with a real, specific, grounded observation from the client\'s spreadsheet notes or live research—something that shows you actually looked at their business as a peer, without fake flattery.',
-        '- Focus on ONE relevant, concrete angle (for example, a single messy data sync/ETL pipeline, manual PDF/invoice work, or lead routing bottleneck)—never list a menu of all your services.',
-        '- Keep Step 1 between 55 and 95 words total. Keep follow-ups between 35 and 65 words.',
-        '- Subject lines: 2 to 4 plain lowercase or natural words (e.g., "quick question on data sync" or "thought for [Company]"), never salesy.',
+        'HOW TO SOUND GENUINELY HUMAN & PERSONAL:',
+        '- Write like a real founder typing a quick, thoughtful note in 60 seconds: plain everyday words, contractions ("we\'ve", "don\'t", "it\'s"), short 1-2 sentence paragraphs.',
+        '- Greeting rule: Use the person\'s first name ("Hi Abhishek,") if it\'s a real person. If the contact is a team (e.g. "Business Development Team"), greet them naturally ("Hi team at Infinite Technologies,").',
+        '- Personal touch: Open with a grounded observation about their actual business model, a specific service/product line from their website, or a natural local peer nod if they are in Delhi NCR (Gurgaon, Noida, Greater Noida, Ghaziabad, New Delhi) since Orvixflo is also based in Delhi NCR.',
+        '- Pitch ONE concrete, practical workflow improvement tailored to their business model (e.g., PAN/GST mismatch OCR before CPCB filing, TallyPrime LR/POD extraction, 60-sec WhatsApp site-visit qualification, or sale-day WhatsApp order support)—never list a generic menu of services.',
+        '- Mention Orvixflo\'s practical edge lightly and naturally when relevant (e.g., fixed-scope 2-4 week build, you own the code, simplest setup that works).',
+        '- Keep Step 1 between 60 and 95 words total. Keep follow-ups between 35 and 65 words.',
+        '- Subject lines: 2 to 5 plain lowercase or natural words specific to their workflow (e.g., "quick thought on CPCB filings" or "WhatsApp leads at Silverdome"), never salesy.',
         '- End with a zero-pressure, human question rather than pushing a calendar link in Step 1.',
         '- Never leave placeholder brackets like [Your Name] or [Company]; always use real values.',
       ].join('\n');
@@ -206,19 +231,19 @@ async function startServer() {
         `Goal / Soft CTA: ${sanitizeInput(campaign.ctaGoal, 300)}`,
         `Tone: ${sanitizeInput(campaign.tone, 60) || 'Founder-to-Founder'}`,
         '',
-        'CLIENT DETAILS (USE THIS TO MAKE A REAL PERSONAL CONNECTION):',
+        'CLIENT DETAILS & BUSINESS MODEL AUDIT (USE THIS TO MAKE A REAL PERSONAL CONNECTION):',
         `Full Name: ${sanitizeInput(lead.fullName, 140)}`,
         lead.role ? `Role: ${sanitizeInput(lead.role, 140)}` : '',
         `Company: ${sanitizeInput(lead.company, 140)}`,
         lead.website ? `Website: ${sanitizeInput(lead.website, 300)}` : '',
-        lead.notes ? `Client Sheet Info & Notes: ${sanitizeInput(lead.notes, 1200)}` : '',
-        lead.researchSummary ? `Live Web Research:\n${sanitizeInput(lead.researchSummary, 3500)}` : '',
+        lead.notes ? `Client Sheet Info (Tier, Industry, Location, Automation to Pitch, Notes): ${sanitizeInput(lead.notes, 1200)}` : '',
+        lead.researchSummary ? `Business Model Audit & Where Orvixflo Can Help:\n${sanitizeInput(lead.researchSummary, 3500)}` : '',
         Array.isArray(lead.researchHooks) && lead.researchHooks.length > 0
-          ? `Personal Connection Hooks:\n${lead.researchHooks.map((h: string) => `- ${sanitizeInput(h, 480)}`).join('\n')}`
+          ? `Personal Touch & Improvement Angles:\n${lead.researchHooks.map((h: string) => `- ${sanitizeInput(h, 480)}`).join('\n')}`
           : '',
         '',
         `Cadence timing: Step 1 delayDays=0, Step 2 delayDays=3, Step 3 delayDays=7, Step 4 delayDays=14.`,
-        'Follow-up rules: Step 2 should share one quick practical thought or example relevant to their setup (never "just bumping this"). Step 3 should be a short, respectful close-the-loop note.',
+        'Follow-up rules: Step 2 should share one quick practical thought or concrete workflow sketch relevant to their business model (never "just bumping this"). Step 3 should be a short, respectful close-the-loop note (even offering to grab coffee in Delhi NCR if they are local).',
       ]
         .filter(Boolean)
         .join('\n');
@@ -245,7 +270,7 @@ async function startServer() {
                     personalizationReason: {
                       type: Type.STRING,
                       description:
-                        'One concise sentence explaining the personal connection used so this email feels genuinely 1:1.',
+                        'One concise sentence explaining the business-model insight and personal touch used in this email.',
                     },
                   },
                   required: ['stepNumber', 'delayDays', 'subject', 'body', 'personalizationReason'],

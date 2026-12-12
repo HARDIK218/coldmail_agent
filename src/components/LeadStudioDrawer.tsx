@@ -22,6 +22,7 @@ import {
 import { analyzeColdEmail } from '../lib/deliverability';
 import { draftReplyWithAi, rewriteDraftWithAi } from '../lib/agentApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { COMPANY_GMAIL } from '../lib/firebase';
 
 interface LeadStudioDrawerProps {
   lead: Lead | null;
@@ -29,6 +30,7 @@ interface LeadStudioDrawerProps {
   senderProfile: SenderProfile | null;
   messages: OutreachMessage[];
   hasGmailToken: boolean;
+  connectedGmailEmail: string | null;
   onReconnectGmail: () => void;
   onClose: () => void;
   onRunResearch: (lead: Lead) => Promise<void>;
@@ -67,12 +69,50 @@ function parseSourceEntry(entry: string): { title: string; uri: string } {
   return { title: entry, uri: entry };
 }
 
+function parseStructuredNotes(notes?: string): Array<{ label?: string; value: string }> {
+  if (!notes?.trim()) return [];
+  return notes
+    .split(' | ')
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+    .map((segment) => {
+      const colonIdx = segment.indexOf(':');
+      if (colonIdx > 0 && colonIdx < 32) {
+        return {
+          label: segment.slice(0, colonIdx).trim(),
+          value: segment.slice(colonIdx + 1).trim(),
+        };
+      }
+      return { value: segment };
+    });
+}
+
+function parseResearchSummary(summary?: string): {
+  businessModel?: string;
+  orvixfloHelp?: string;
+  plain?: string;
+} {
+  if (!summary?.trim()) return {};
+  const bmMatch = summary.match(
+    /Business Model:\s*([\s\S]*?)(?=Where Orvixflo Can Help:|$)/i
+  );
+  const helpMatch = summary.match(/Where Orvixflo Can Help:\s*([\s\S]*)$/i);
+  if (bmMatch?.[1]?.trim() || helpMatch?.[1]?.trim()) {
+    return {
+      businessModel: bmMatch?.[1]?.trim(),
+      orvixfloHelp: helpMatch?.[1]?.trim(),
+    };
+  }
+  return { plain: summary.trim() };
+}
+
 export const LeadStudioDrawer: React.FC<LeadStudioDrawerProps> = ({
   lead,
   campaign,
   senderProfile,
   messages,
   hasGmailToken,
+  connectedGmailEmail,
   onReconnectGmail,
   onClose,
   onRunResearch,
@@ -315,9 +355,20 @@ export const LeadStudioDrawer: React.FC<LeadStudioDrawerProps> = ({
                 )}
               </dl>
               {lead.notes && (
-                <p className="mt-3 border-t border-slate-200 pt-3 text-xs leading-relaxed text-slate-600">
-                  {lead.notes}
-                </p>
+                <div className="mt-3 border-t border-slate-200 pt-3 space-y-1.5">
+                  {parseStructuredNotes(lead.notes).map((item, idx) => (
+                    <div key={idx} className="text-xs leading-relaxed text-slate-600">
+                      {item.label ? (
+                        <>
+                          <span className="font-medium text-slate-800">{item.label}:</span>{' '}
+                          <span>{item.value}</span>
+                        </>
+                      ) : (
+                        <span>{item.value}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 
@@ -379,7 +430,7 @@ export const LeadStudioDrawer: React.FC<LeadStudioDrawerProps> = ({
                       ) : (
                         <GoogleSignInButton
                           onClick={onReconnectGmail}
-                          label="Reconnect Gmail to Send"
+                          label={`Connect ${COMPANY_GMAIL} to Send`}
                           compact
                         />
                       )}
@@ -389,10 +440,12 @@ export const LeadStudioDrawer: React.FC<LeadStudioDrawerProps> = ({
               </div>
             )}
 
-            {/* Live Web Research Brief */}
+            {/* Business Model Audit & Orvixflo Fit */}
             <div className="border-t border-slate-200 pt-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-slate-900">Live Web Research</h3>
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Business Model Audit &amp; Orvixflo Fit
+                </h3>
                 <button
                   type="button"
                   onClick={handleResearchClick}
@@ -401,20 +454,53 @@ export const LeadStudioDrawer: React.FC<LeadStudioDrawerProps> = ({
                 >
                   <Globe className="h-3.5 w-3.5" />
                   {researchBusy
-                    ? 'Researching…'
+                    ? 'Auditing…'
                     : lead.researchSummary
-                      ? 'Refresh Research'
-                      : 'Research Company'}
+                      ? 'Refresh Audit'
+                      : 'Audit Business Model'}
                 </button>
               </div>
 
               {lead.researchSummary ? (
                 <div className="space-y-4">
-                  <p className="text-sm leading-relaxed text-slate-700">{lead.researchSummary}</p>
+                  {(() => {
+                    const parsed = parseResearchSummary(lead.researchSummary);
+                    if (parsed.businessModel || parsed.orvixfloHelp) {
+                      return (
+                        <div className="space-y-3">
+                          {parsed.businessModel && (
+                            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                Business Model
+                              </p>
+                              <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                                {parsed.businessModel}
+                              </p>
+                            </div>
+                          )}
+                          {parsed.orvixfloHelp && (
+                            <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3.5">
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
+                                Where Orvixflo Can Help
+                              </p>
+                              <p className="mt-1.5 text-xs leading-relaxed text-slate-800">
+                                {parsed.orvixfloHelp}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <p className="text-sm leading-relaxed text-slate-700">{parsed.plain}</p>
+                    );
+                  })()}
 
                   {lead.researchHooks && lead.researchHooks.length > 0 && (
                     <div>
-                      <p className="text-xs font-medium text-slate-500">Personalization Angles</p>
+                      <p className="text-xs font-medium text-slate-500">
+                        Personal Touch &amp; Improvement Angles
+                      </p>
                       <ul className="mt-2 space-y-2 text-xs leading-relaxed text-slate-700">
                         {lead.researchHooks.map((hook, idx) => (
                           <li key={idx} className="flex gap-2">
@@ -454,9 +540,9 @@ export const LeadStudioDrawer: React.FC<LeadStudioDrawerProps> = ({
                 </div>
               ) : (
                 <div className="rounded-lg border border-dashed border-slate-300 bg-white p-4 text-xs leading-relaxed text-slate-600">
-                  No live research saved yet. Click <strong>Research Company</strong> so the AI
-                  agent searches the web for {lead.company}&apos;s latest product news and extracts
-                  concrete personalization hooks.
+                  No business-model audit saved yet. Click <strong>Audit Business Model</strong> so
+                  the AI agent checks {lead.company}&apos;s live website, diagnoses where Orvixflo
+                  can improve their workflows, and finds personal connection angles.
                 </div>
               )}
             </div>
@@ -710,59 +796,87 @@ export const LeadStudioDrawer: React.FC<LeadStudioDrawerProps> = ({
 
             {/* Bottom Gmail Action Footer */}
             {activeMessage && (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-                <div className="flex items-center gap-2">
-                  {dirty && !isLocked && (
-                    <button
-                      type="button"
-                      onClick={handleSaveChanges}
-                      disabled={saveBusy}
-                      className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {saveBusy ? 'Saving…' : 'Save Draft'}
-                    </button>
-                  )}
-                  {isLocked && (
-                    <span className="text-xs text-slate-500">
-                      This email has been sent and locked for audit history.
+              <div className="space-y-2.5 border-t border-slate-200 pt-4">
+                {!isLocked && !isDoNotContact && hasGmailToken && connectedGmailEmail && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                    <span>
+                      Sending from:{' '}
+                      <span
+                        className={`font-mono font-medium ${
+                          connectedGmailEmail.toLowerCase() === COMPANY_GMAIL
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {connectedGmailEmail}
+                      </span>
                     </span>
-                  )}
-                </div>
-
-                {!isLocked && !isDoNotContact && (
-                  <div className="flex items-center gap-2.5">
-                    {!hasGmailToken ? (
-                      <GoogleSignInButton
+                    {connectedGmailEmail.toLowerCase() !== COMPANY_GMAIL && (
+                      <button
+                        type="button"
                         onClick={onReconnectGmail}
-                        label="Connect Gmail to Draft or Send"
-                        compact
-                      />
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onRequestSaveGmailDraft(lead, activeMessage, subject, body)
-                          }
-                          disabled={!subject.trim() || !body.trim()}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          <FileText className="h-3.5 w-3.5" />
-                          Save to Gmail Drafts
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRequestSendEmail(lead, activeMessage, subject, body)}
-                          disabled={!subject.trim() || !body.trim() || report.hasUnfilledBrackets}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          Send via Gmail
-                        </button>
-                      </>
+                        className="font-medium text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Switch to {COMPANY_GMAIL}
+                      </button>
                     )}
                   </div>
                 )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    {dirty && !isLocked && (
+                      <button
+                        type="button"
+                        onClick={handleSaveChanges}
+                        disabled={saveBusy}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {saveBusy ? 'Saving…' : 'Save Draft'}
+                      </button>
+                    )}
+                    {isLocked && (
+                      <span className="text-xs text-slate-500">
+                        This email has been sent and locked for audit history.
+                      </span>
+                    )}
+                  </div>
+
+                  {!isLocked && !isDoNotContact && (
+                    <div className="flex items-center gap-2.5">
+                      {!hasGmailToken ? (
+                        <GoogleSignInButton
+                          onClick={onReconnectGmail}
+                          label={`Connect ${COMPANY_GMAIL} to Send`}
+                          compact
+                        />
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestSaveGmailDraft(lead, activeMessage, subject, body)
+                            }
+                            disabled={!subject.trim() || !body.trim()}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            Save to Gmail Drafts
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRequestSendEmail(lead, activeMessage, subject, body)}
+                            disabled={!subject.trim() || !body.trim() || report.hasUnfilledBrackets}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            Send via Gmail
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

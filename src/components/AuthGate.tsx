@@ -1,8 +1,10 @@
 import React from 'react';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
+import { COMPANY_GMAIL } from '../lib/firebase';
+
 interface AuthGateProps {
-  onSignIn: () => void;
+  onSignIn: (loginHint?: string) => void;
   isSigningIn: boolean;
   error: string | null;
 }
@@ -25,7 +27,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSignIn, isSigningIn, error
 
         <div className="shrink-0">
           <GoogleSignInButton
-            onClick={onSignIn}
+            onClick={() => onSignIn()}
             disabled={isSigningIn}
             label={isSigningIn ? 'Signing in…' : 'Sign in with Google'}
             compact
@@ -51,16 +53,30 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSignIn, isSigningIn, error
             ETL pipeline builds (with zero AI slop), and send through Gmail after your confirmation.
           </p>
 
-          <div className="mt-8 flex flex-wrap items-center gap-4">
+          <div className="mt-8 flex flex-wrap items-center gap-3">
             <GoogleSignInButton
-              onClick={onSignIn}
+              onClick={() => onSignIn(COMPANY_GMAIL)}
               disabled={isSigningIn}
-              label={isSigningIn ? 'Connecting Google, Sheets & Gmail…' : 'Sign in with Google'}
+              label={
+                isSigningIn
+                  ? 'Connecting orvixflo@gmail.com…'
+                  : `Sign in with ${COMPANY_GMAIL}`
+              }
             />
-            <span className="text-xs text-slate-500">
-              Every Gmail send requires explicit confirmation.
-            </span>
+            <button
+              type="button"
+              onClick={() => onSignIn()}
+              disabled={isSigningIn}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Use another Google account
+            </button>
           </div>
+          <p className="mt-3 text-xs text-slate-500">
+            You can also sign in with your personal account and connect{' '}
+            <span className="font-mono text-slate-700">{COMPANY_GMAIL}</span> separately for
+            sending. Every Gmail send requires explicit confirmation.
+          </p>
 
           {error && (
             <div className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
